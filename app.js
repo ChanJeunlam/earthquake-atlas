@@ -88,13 +88,25 @@
   const formatCount = new Intl.NumberFormat('en-US');
   const compactMode = window.matchMedia('(max-width: 760px)').matches;
 
+  async function emergencyCatalog(year) {
+    if (year !== 2026) throw new Error('该年份暂无静态备份');
+    const response = await fetch('./data/2026-m6.json');
+    if (!response.ok) throw new Error('静态备份无法读取');
+    const rows = await response.json();
+    const features = rows.map(([id, time, mag, place, ...coordinates]) => ({
+      type: 'Feature', id, properties: { time, mag, place, type: 'earthquake' },
+      geometry: { type: 'Point', coordinates }
+    }));
+    return { source: 'snapshot', features };
+  }
+
   async function fetchUSGSDirect(year, minMagnitude) {
     const requestedMonths = selectedMonth ? [selectedMonth] : Array.from({ length: 12 }, (_, index) => index + 1);
     const months = await Promise.all(requestedMonths.map(async (month) => {
       const starttime = `${year}-${String(month).padStart(2, '0')}-01`;
       const endtime = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
       const query = new URLSearchParams({ format: 'geojson', starttime, endtime, minmagnitude: '2.5', orderby: 'time-asc', limit: '20000' });
-      const response = await fetch(`https://earthquake.usgs.gov/fdsnws/event/1/query?${query}`);
+      const response = await fetch(`https://earthquake.usgs.gov/fdsnws/event/1/query?${query}`, { signal: AbortSignal.timeout(18000) });
       if (!response.ok) throw new Error(`USGS ${response.status}`);
       const catalog = await response.json();
       const features = catalog.features || [];
@@ -199,17 +211,27 @@
         if (!response.ok) throw new Error(`Vercel API ${response.status}`);
         payload = await response.json();
       } catch (apiError) {
+        if (id !== requestId) return;
         setStatus('', '后端暂不可达，正在直连 USGS');
-        payload = await fetchUSGSDirect(year, selectedMagnitude);
+        try {
+          payload = await fetchUSGSDirect(year, selectedMagnitude);
+        } catch (directError) {
+          if (id !== requestId) return;
+          payload = await emergencyCatalog(year);
+        }
       }
       if (id !== requestId) return;
       allEvents = payload.features || [];
       drawEvents();
+      if (payload.source === 'snapshot') {
+        setStatus('loaded', '静态备份 · 2026 年 M6.0+ · 截至 12 月 12 日 UTC');
+        document.querySelector('#render-note').textContent = '仅含 USGS 强震记录，在线目录暂不可用';
+      }
       const catalogCount = Number(payload.metadata?.count ?? allEvents.length);
       const countLabel = payload.metadata?.capped ? `至少 ${formatCount.format(catalogCount)}` : formatCount.format(catalogCount);
       const sourceLabel = payload.source === 'supabase' ? '数据库缓存' : payload.source === 'usgs-direct' ? 'USGS 直连' : 'USGS';
-      setStatus('loaded', `${year}${selectedMonth ? `年${selectedMonth}月` : ' 年'}目录 · ${countLabel} 条 · ${sourceLabel}`);
-      document.querySelector('#render-note').textContent = compactMode && catalogCount > allEvents.length ? `地图显示 ${formatCount.format(allEvents.length)} 个点；目录共 ${formatCount.format(catalogCount)} 场` : '拖动圆点可查看单月';
+      if (payload.source !== 'snapshot') setStatus('loaded', `${year}${selectedMonth ? `年${selectedMonth}月` : ' 年'}目录 · ${countLabel} 条 · ${sourceLabel}`);
+      if (payload.source !== 'snapshot') document.querySelector('#render-note').textContent = compactMode && catalogCount > allEvents.length ? `地图显示 ${formatCount.format(allEvents.length)} 个点；目录共 ${formatCount.format(catalogCount)} 场` : '拖动圆点可查看单月';
       const depths = allEvents.map((event) => Number(event.geometry.coordinates[2]) || 0);
       if (depths.length) document.querySelector('#depth-range').textContent = `${Math.min(...depths).toFixed(0)} – ${Math.max(...depths).toFixed(0)} KM`;
     } catch (error) {
