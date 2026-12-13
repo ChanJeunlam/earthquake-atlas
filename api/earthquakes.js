@@ -20,7 +20,7 @@ async function supabaseRequest(path, options = {}) {
   const base = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!base || !key) return null;
-  const response = await fetch(`${base.replace(/\/$/, '')}/rest/v1/${path}`, { ...options, headers: { apikey: key, authorization: `Bearer ${key}`, 'content-type': 'application/json', ...options.headers } });
+  const response = await fetch(`${base.replace(/\/$/, '')}/rest/v1/${path}`, { signal: AbortSignal.timeout(6000), ...options, headers: { apikey: key, authorization: `Bearer ${key}`, 'content-type': 'application/json', ...options.headers } });
   if (!response.ok) throw new Error(`Supabase returned ${response.status}`);
   return response;
 }
@@ -101,12 +101,18 @@ export default async function handler(request, res) {
   const refresh = params.get('refresh') === '1';
   const cacheControl = refresh ? 'no-store' : 'public, s-maxage=3600, stale-while-revalidate=86400';
   try {
+    let cacheAvailable = true;
     if (!refresh && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      const cache = await readCachedYear(year, minMagnitude);
-      if (cache) return send(res, json(fromRows(cache, year, minMagnitude, month, compact), 200, { 'cache-control': cacheControl }));
+      try {
+        const cache = await readCachedYear(year, minMagnitude);
+        if (cache) return send(res, json(fromRows(cache, year, minMagnitude, month, compact), 200, { 'cache-control': cacheControl }));
+      } catch (error) {
+        cacheAvailable = false;
+        console.warn('Catalog cache unavailable, using USGS:', error.name);
+      }
     }
     const catalog = await fetchCompleteYear(year);
-    try { await storeCatalog(catalog.features, year, catalog.capped); } catch (error) { console.error('Supabase catalog cache write failed:', error.message); }
+    try { if (cacheAvailable) await storeCatalog(catalog.features, year, catalog.capped); } catch (error) { console.error('Supabase catalog cache write failed:', error.message); }
     const result = makeResult(catalog.features, year, minMagnitude, catalog.capped, 'usgs', month, compact);
     return send(res, json(result, 200, { 'cache-control': cacheControl }));
   } catch (error) {
