@@ -1,6 +1,6 @@
 const USGS_ENDPOINT = 'https://earthquake.usgs.gov/fdsnws/event/1/query';
 const MAX_EVENTS_PER_QUERY = 20000;
-const CATALOG_VERSION = 2;
+const CATALOG_VERSION = 3;
 
 function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type', ...extraHeaders } });
@@ -25,7 +25,7 @@ async function supabaseRequest(path, options = {}) {
   return response;
 }
 async function readCachedYear(year, minMagnitude) {
-  const markerQuery = new URLSearchParams({ select: 'year,event_count,catalog_version,is_capped', year: `eq.${year}`, minimum_magnitude: 'eq.2.5', catalog_version: `eq.${CATALOG_VERSION}`, limit: '1' });
+  const markerQuery = new URLSearchParams({ select: 'year,event_count,catalog_version,is_capped,loaded_at', year: `eq.${year}`, minimum_magnitude: 'eq.2.5', catalog_version: year >= 2026 ? `eq.${CATALOG_VERSION}` : 'in.(2,3)', limit: '1' });
   const markerResponse = await supabaseRequest(`catalog_years?${markerQuery}`);
   if (!markerResponse) return null;
   const markers = await markerResponse.json();
@@ -36,20 +36,24 @@ async function readCachedYear(year, minMagnitude) {
   const pages = await Promise.all(Array.from({ length: Math.ceil(count / pageSize) }, async (_, page) => {
     const offset = page * pageSize;
     const query = new URLSearchParams({ select: 'usgs_id,occurred_at,magnitude,place,longitude,latitude,depth_km,event_url,event_type', occurred_at: `gte.${year}-01-01T00:00:00.000Z`, and: `(occurred_at.lt.${year + 1}-01-01T00:00:00.000Z,magnitude.gte.2.5)`, order: 'occurred_at.asc,usgs_id.asc', limit: String(pageSize), offset: String(offset) });
+    if (marker.catalog_version === CATALOG_VERSION) query.set('catalog_batch_at', 'eq.' + marker.loaded_at);
     const response = await supabaseRequest(`earthquakes?${query}`);
     return response ? response.json() : null;
   }));
   if (pages.some((page) => page === null)) return null;
-  return { rows: pages.flat(), capped: marker.is_capped };
+  const rows = pages.flat();
+  if (rows.length !== count) throw new Error('Incomplete catalog batch');
+  return { rows, capped: marker.is_capped };
 }
 async function storeCatalog(features, year, capped) {
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return;
-  const rows = features.map(toRow).filter((row) => row.magnitude !== null && row.magnitude >= 2.5);
+  const batchAt = new Date().toISOString();
+  const rows = features.map(feature => ({ ...toRow(feature), catalog_batch_at: batchAt })).filter((row) => row.magnitude !== null && row.magnitude >= 2.5);
   const batches = Array.from({ length: Math.ceil(rows.length / 1000) }, (_, index) => rows.slice(index * 1000, (index + 1) * 1000));
   for (let start = 0; start < batches.length; start += 5) {
     await Promise.all(batches.slice(start, start + 5).map((batch) => supabaseRequest('earthquakes?on_conflict=usgs_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(batch) })));
   }
-  await supabaseRequest('catalog_years?on_conflict=year', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ year, minimum_magnitude: 2.5, event_count: rows.length, catalog_version: CATALOG_VERSION, is_capped: capped, loaded_at: new Date().toISOString() }) });
+  await supabaseRequest('catalog_years?on_conflict=year', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ year, minimum_magnitude: 2.5, event_count: rows.length, catalog_version: CATALOG_VERSION, is_capped: capped, loaded_at: batchAt }) });
 }
 function makeResult(features, year, minMagnitude, capped, source, month, compact) {
   const scoped = features.filter((feature) => Number(feature.properties.mag) >= minMagnitude && (!month || new Date(feature.properties.time).getUTCMonth() + 1 === month));
