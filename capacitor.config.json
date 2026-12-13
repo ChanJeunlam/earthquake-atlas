@@ -1,0 +1,7 @@
+{
+  "appId": "io.github.chanjeunlam.quakeatlas",
+  "appName": "震域",
+  "webDir": "www",
+  "ios": { "contentInset": "never" },
+  "android": { "adjustMarginsForEdgeToEdge": "auto" }
+}

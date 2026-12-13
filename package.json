@@ -1,6 +1,42 @@
 {
   "name": "shenyu-earthquake-atlas",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "@capacitor/android": "8.7.1",
+    "@capacitor/cli": "8.7.1",
+    "@capacitor/core": "8.7.1",
+    "@capacitor/ios": "8.7.1",
+    "cesium": "1.145.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "prettier": "3.10.2"
+  },
+  "main": "main.cjs",
+  "author": "ChanJeunlam",
+  "description": "Global earthquake atlas",
+  "scripts": {
+    "web": "node web.cjs",
+    "start": "npm run web && electron ."
+  },
+  "build": {
+    "appId": "io.github.chanjeunlam.quakeatlas",
+    "productName": "QuakeAtlas",
+    "files": [
+      "main.cjs",
+      "www/**/*"
+    ],
+    "linux": {
+      "target": "AppImage",
+      "category": "Science"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "mac": {
+      "target": "dmg",
+      "identity": null
+    }
+  }
 }
